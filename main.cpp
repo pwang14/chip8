@@ -2,21 +2,19 @@
 #include <fmt/format.h>
 #include <gflags/gflags.h>
 
-#include "io.h"
-#include "engine.h"
-#include "timers.h"
-
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <thread>
 
-
+#include "engine.h"
+#include "io.h"
+#include "timers.h"
 
 DEFINE_string(prog, "", "path to chip8 program");
 DEFINE_string(chip, "chip_48", "behavior for shift");
-
 
 constexpr int k_instruct_per_sec = 700;
 constexpr int k_microsec_per_instruct = static_cast<int>(
@@ -24,10 +22,12 @@ constexpr int k_microsec_per_instruct = static_cast<int>(
 
 constexpr float k_microsec_per_timer_step = 1000000.0f / 60.0f;
 
+static std::atomic<bool> s_running = true;
+
 void updateTimers(Timers& timers) {
   auto start = std::chrono::steady_clock::now();
   int num_steps{0};
-  while (true) {
+  while (s_running) {
     auto current_us = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - start);
     while (num_steps < static_cast<int>(std::ceil(current_us.count() /
@@ -59,24 +59,33 @@ int main(int argc, char* argv[]) {
 
   SDL_Event event;
 
-  while (true) {
+  std::thread t_timers(updateTimers, std::ref(state.timers));
+
+  while (s_running) {
     while (SDL_PollEvent(&event)) {
       switch (event.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-          return 0;
+          s_running = false;
+          break;
         case SDL_EVENT_KEY_DOWN:
           state.sdl.key_press = event.key.key;
           break;
       }
     }
 
+    if (!s_running) {
+      break;
+    }
+
     auto current = std::chrono::steady_clock::now() - start;
     while (std::chrono::microseconds(num_instructs * k_microsec_per_instruct) <
            current) {
-      std::cout << fmt::format("fetch, decode and execute ({})\n", num_instructs);
       state.fetchDecodeExecute();
       ++num_instructs;
     }
   }
+
+  t_timers.join();
+  return 0;
 }
